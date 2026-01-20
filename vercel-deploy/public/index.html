@@ -1,0 +1,1544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cross-Strait Crisis: A Strategic Simulation</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .tooltip {
+            visibility: hidden;
+            position: absolute;
+            z-index: 100;
+            background: #1f2937;
+            color: white;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            max-width: 280px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            bottom: 100%;
+            left: 50%;
+            transform: translateX(-50%);
+            margin-bottom: 8px;
+        }
+        .tooltip::after {
+            content: "";
+            position: absolute;
+            top: 100%;
+            left: 50%;
+            margin-left: -5px;
+            border-width: 5px;
+            border-style: solid;
+            border-color: #1f2937 transparent transparent transparent;
+        }
+        .has-tooltip:hover .tooltip {
+            visibility: visible;
+        }
+        .action-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(0,0,0,0.3);
+        }
+        .network-line { stroke-linecap: round; }
+        @keyframes pulse-glow {
+            0%, 100% { filter: drop-shadow(0 0 3px currentColor); }
+            50% { filter: drop-shadow(0 0 8px currentColor); }
+        }
+        .event-flash { animation: pulse-glow 1s ease-in-out 3; }
+        .stat-change-positive { color: #4ade80; }
+        .stat-change-negative { color: #f87171; }
+        .response-bubble { border-left: 3px solid; padding-left: 12px; margin: 8px 0; }
+        .response-bubble.china { border-color: #ef4444; }
+        .response-bubble.taiwan { border-color: #22c55e; }
+        .response-bubble.us { border-color: #3b82f6; }
+        .connection-tooltip {
+            pointer-events: none;
+            position: absolute;
+            background: rgba(0,0,0,0.9);
+            padding: 6px 10px;
+            border-radius: 4px;
+            font-size: 11px;
+            white-space: nowrap;
+        }
+        .typing-indicator::after {
+            content: '...';
+            animation: typing 1.5s infinite;
+        }
+        @keyframes typing {
+            0%, 33% { content: '.'; }
+            34%, 66% { content: '..'; }
+            67%, 100% { content: '...'; }
+        }
+    </style>
+</head>
+<body class="bg-gray-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // =====================================================================
+        // CLAUDE API INTEGRATION
+        // =====================================================================
+
+        const callClaudeAPI = async (prompt, systemPrompt = '') => {
+            try {
+                const response = await fetch('/api/claude', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ prompt, systemPrompt })
+                });
+
+                if (!response.ok) {
+                    const error = await response.json();
+                    throw new Error(error.error || 'API call failed');
+                }
+
+                const data = await response.json();
+                return data.text;
+            } catch (error) {
+                console.error('Claude API error:', error);
+                throw error;
+            }
+        };
+
+        // =====================================================================
+        // GAME DATA - Actions with variation banks
+        // =====================================================================
+
+        const DO_NOTHING_ACTION = {
+            id: 'do_nothing',
+            name: 'Do Nothing',
+            category: 'passive',
+            description: 'Take no action this turn. Maintain current policies and wait to see how the situation develops.',
+            prestigeGain: 0,
+            autonomyEffect: 0,
+            credibilityEffect: -0.01,
+            economicCost: 0,
+            connectionEffects: {},
+            triggersResponse: { China: 0.1, Taiwan: 0.1, US: 0.1 },
+            implementations: [
+                { text: 'No significant policy action taken this quarter', statement: 'Officials indicate current approach will continue unchanged.' },
+                { text: 'Government maintains status quo posture', statement: 'Spokesperson: "We are monitoring the situation closely."' },
+                { text: 'No new initiatives announced amid ongoing tensions', statement: 'Sources say leadership is focused on domestic priorities.' },
+            ]
+        };
+
+        const WRITE_IN_ACTION = {
+            id: 'write_in',
+            name: 'Custom Action',
+            category: 'custom',
+            description: 'Write your own policy action. Claude AI will interpret its effects and generate responses.',
+            isWriteIn: true,
+        };
+
+        const CHINA_ACTIONS = {
+            do_nothing: { ...DO_NOTHING_ACTION, prestigeGain: -1 },
+            write_in: WRITE_IN_ACTION,
+            ch_mil_adiz_incursion: {
+                id: 'ch_mil_adiz_incursion',
+                name: 'ADIZ Incursion',
+                category: 'military',
+                description: 'Send fighter jets into Taiwan\'s Air Defense Identification Zone.',
+                prestigeGain: 2,
+                economicCost: 0.001,
+                connectionEffects: { ch_tw_military: 0.03, ch_tw_diplomatic: -0.02 },
+                targetEffects: { taiwan: { autonomy: -0.1 } },
+                triggersResponse: { US: 0.3, Taiwan: 0.5 },
+                implementations: [
+                    { text: 'PLA sends 28 aircraft including J-16 fighters into Taiwan ADIZ', statement: 'Eastern Theater Command: "Combat readiness patrols conducted as planned."' },
+                    { text: 'Record 56 PLA aircraft detected in Taiwan\'s southwestern ADIZ', statement: 'MFA: "Routine training in China\'s own airspace requires no explanation."' },
+                    { text: 'PLA Y-8 reconnaissance aircraft probes Taiwan air defenses', statement: 'Global Times: "DPP authorities should reflect on their provocations."' },
+                ]
+            },
+            ch_mil_named_exercise: {
+                id: 'ch_mil_named_exercise',
+                name: 'Named Military Exercise',
+                category: 'military',
+                description: 'Launch a major named exercise near Taiwan (like post-Pelosi).',
+                prestigeGain: 8,
+                economicCost: 0.005,
+                connectionEffects: { ch_tw_military: 0.1, ch_tw_diplomatic: -0.05, tw_us_military: 0.03 },
+                targetEffects: { taiwan: { autonomy: -0.3 } },
+                triggersResponse: { US: 0.7, Taiwan: 0.8 },
+                startsExercise: true,
+                implementations: [
+                    { text: 'PLA announces "Joint Sword-2026A" encirclement exercises', statement: 'CCTV: "Live-fire drills simulate reunification operations."' },
+                    { text: '"United Sharp Sword" exercises begin with missiles over Taiwan', statement: 'MFA: "Necessary response to collusion with external forces."' },
+                    { text: 'PLA Eastern Theater announces "Strait Guard" combined exercise', statement: 'Xi reportedly: "Complete reunification must be fulfilled."' },
+                ]
+            },
+            ch_mil_partial_blockade: {
+                id: 'ch_mil_partial_blockade',
+                name: 'Partial Blockade',
+                category: 'military',
+                description: 'Implement "inspection" zones around Taiwan ports. Severe escalation.',
+                prestigeGain: 15,
+                economicCost: 0.02,
+                connectionEffects: { ch_tw_military: 0.2, ch_tw_economic: -0.2, ch_us_diplomatic: -0.15 },
+                targetEffects: { taiwan: { autonomy: -1, economicCapacity: -0.05 } },
+                triggersResponse: { US: 0.9, Taiwan: 1.0 },
+                isEscalatory: true,
+                implementations: [
+                    { text: 'PLA Navy establishes "customs inspection zones" around Kaohsiung', statement: 'MFA: "Internal Chinese affairs. We advise outside parties not to interfere."' },
+                    { text: 'Coast Guard announces "maritime safety enforcement" around Keelung', statement: 'State media: "The noose tightens around Taiwan separatists."' },
+                ]
+            },
+            ch_mil_full_invasion: {
+                id: 'ch_mil_full_invasion',
+                name: 'Full Invasion',
+                category: 'military',
+                description: 'Launch amphibious assault on Taiwan. The ultimate option.',
+                prestigeGain: 100,
+                economicCost: 0.15,
+                connectionEffects: { ch_tw_military: 1.0, ch_tw_diplomatic: -1.0, ch_us_diplomatic: -0.5 },
+                triggersResponse: { US: 1.0, Taiwan: 1.0 },
+                isGameEnder: true,
+                requiresReadiness: 0.85,
+                implementations: [
+                    { text: 'PLA launches coordinated amphibious assault across Taiwan Strait', statement: 'Xi: "The great rejuvenation requires reunification. The time has come."' },
+                ]
+            },
+            ch_dip_flip_ally: {
+                id: 'ch_dip_flip_ally',
+                name: 'Flip Diplomatic Ally',
+                category: 'diplomatic',
+                description: 'Convince one of Taiwan\'s remaining diplomatic allies to switch recognition.',
+                prestigeGain: 4,
+                economicCost: 0.02,
+                connectionEffects: { ch_tw_diplomatic: 0.02 },
+                targetEffects: { taiwan: { diplomaticAllies: -1, autonomy: -0.2 } },
+                triggersResponse: { US: 0.3, Taiwan: 0.5 },
+                implementations: [
+                    { text: 'Honduras announces switch of recognition to Beijing', statement: 'MFA: "We welcome this decision to stand on the right side of history."' },
+                    { text: 'Paraguay signals openness to reconsidering Beijing ties', statement: 'Xinhua: "One China principle is the universal consensus."' },
+                    { text: 'Guatemala accepts $3B infrastructure deal, breaks with Taipei', statement: 'MFA: "Taiwan\'s allies will inevitably make the correct choice."' },
+                ]
+            },
+            ch_dip_offer_dialogue: {
+                id: 'ch_dip_offer_dialogue',
+                name: 'Offer Dialogue',
+                category: 'diplomatic',
+                description: 'Propose cross-strait talks. Can reduce tensions but may be seen as weakness.',
+                prestigeGain: -2,
+                economicCost: 0,
+                connectionEffects: { ch_tw_diplomatic: 0.1, ch_tw_economic: 0.05 },
+                triggersResponse: { US: 0.1, Taiwan: 0.2 },
+                isDeescalatory: true,
+                implementations: [
+                    { text: 'TAO proposes resumption of cross-strait trade negotiations', statement: 'TAO: "The door to peaceful reunification remains open."' },
+                    { text: 'Beijing offers direct flights restoration and tourism resumption', statement: 'MFA: "We hope Taiwan chooses peaceful development."' },
+                ]
+            },
+            ch_econ_selective_ban: {
+                id: 'ch_econ_selective_ban',
+                name: 'Selective Import Ban',
+                category: 'economic',
+                description: 'Ban specific Taiwanese products (pineapples, grouper, etc.).',
+                prestigeGain: 2,
+                economicCost: 0.01,
+                connectionEffects: { ch_tw_economic: -0.05 },
+                targetEffects: { taiwan: { economicCapacity: -0.01 } },
+                triggersResponse: { US: 0.3, Taiwan: 0.6 },
+                implementations: [
+                    { text: 'GACC bans Taiwan pineapples citing "pest contamination"', statement: 'Customs: "Taiwan should improve product quality."' },
+                    { text: 'Beijing suspends imports of Taiwan grouper and mango', statement: 'MFA: "This has nothing to do with politics."' },
+                ]
+            },
+            ch_econ_increase_us_integration: {
+                id: 'ch_econ_increase_us_integration',
+                name: 'Increase US Economic Ties',
+                category: 'economic',
+                description: 'Buy US soybeans/aircraft/energy to improve relations.',
+                prestigeGain: -1,
+                economicCost: 0.005,
+                connectionEffects: { ch_us_economic: 0.1, ch_us_diplomatic: 0.03 },
+                triggersResponse: { US: 0.0, Taiwan: 0.1 },
+                isDeescalatory: true,
+                implementations: [
+                    { text: 'China announces $20B purchase of US soybeans and corn', statement: 'Commerce Ministry: "Win-win cooperation benefits both peoples."' },
+                    { text: 'CAAC orders 200 Boeing aircraft in goodwill gesture', statement: 'MFA: "China-US economic ties are mutually beneficial."' },
+                ]
+            },
+            ch_econ_decrease_us_integration: {
+                id: 'ch_econ_decrease_us_integration',
+                name: 'Decrease US Economic Ties',
+                category: 'economic',
+                description: 'Export controls on rare earth minerals to pressure the US.',
+                prestigeGain: 3,
+                economicCost: 0.02,
+                connectionEffects: { ch_us_economic: -0.15, ch_us_diplomatic: -0.05 },
+                targetEffects: { us: { economicCapacity: -0.005 } },
+                triggersResponse: { US: 0.7, Taiwan: 0.2 },
+                implementations: [
+                    { text: 'China restricts rare earth exports citing "national security"', statement: 'Commerce Ministry: "Strategic resources require strategic management."' },
+                    { text: 'Beijing bans gallium and germanium exports to US', statement: 'MFA: "We will take necessary measures to protect our interests."' },
+                ]
+            },
+            ch_info_disinformation: {
+                id: 'ch_info_disinformation',
+                name: 'Disinformation Campaign',
+                category: 'information',
+                description: 'Flood Taiwan social media with propaganda and fake news.',
+                prestigeGain: 1,
+                economicCost: 0.001,
+                targetEffects: { taiwan: { willToResist: -0.02, domesticUnity: -0.02 } },
+                triggersResponse: { US: 0.1, Taiwan: 0.2 },
+                isCovert: true,
+                implementations: [
+                    { text: '[COVERT] Taiwan detects surge in coordinated social media accounts', statement: '[Intel] Influence operation traced to PRC-linked servers.' },
+                    { text: '[COVERT] Viral posts spread claims of US "secret abandonment plan"', statement: '[Security] Disinformation aims to erode public confidence.' },
+                ]
+            },
+        };
+
+        const TAIWAN_ACTIONS = {
+            do_nothing: { ...DO_NOTHING_ACTION, autonomyEffect: -0.05 },
+            write_in: WRITE_IN_ACTION,
+            tw_mil_asymmetric_defense: {
+                id: 'tw_mil_asymmetric_defense',
+                name: 'Asymmetric Defense',
+                category: 'military',
+                description: 'Invest in missiles, mines, drones, and cyber capabilities.',
+                autonomyEffect: 0.2,
+                defenseValue: 0.05,
+                economicCost: 0.005,
+                triggersResponse: { China: 0.1 },
+                implementations: [
+                    { text: 'MND announces expanded Hsiung Feng anti-ship missile production', statement: 'Defense Minister: "We build our own porcupine defenses."' },
+                    { text: 'Taiwan deploys additional mobile coastal defense batteries', statement: 'MND: "Every beach will be a killing ground for invaders."' },
+                ]
+            },
+            tw_mil_buy_us_weapons: {
+                id: 'tw_mil_buy_us_weapons',
+                name: 'Buy US Weapons',
+                category: 'military',
+                description: 'Purchase American weapons systems (F-16s, HIMARS, etc.).',
+                autonomyEffect: 0.4,
+                defenseValue: 0.04,
+                economicCost: 0.003,
+                connectionEffects: { tw_us_military: 0.05 },
+                triggersResponse: { China: 0.8 },
+                implementations: [
+                    { text: 'Taiwan requests $2B F-16V fighter package from US', statement: 'President: "We must have the capability to defend our democracy."' },
+                    { text: 'Taipei signs letter of offer for HIMARS rocket systems', statement: 'MND: "Modern fires capabilities essential for deterrence."' },
+                ]
+            },
+            tw_dip_pragmatic_diplomacy: {
+                id: 'tw_dip_pragmatic_diplomacy',
+                name: 'Pragmatic Diplomacy',
+                category: 'diplomatic',
+                description: 'Expand trade offices, development aid, and unofficial ties.',
+                autonomyEffect: 0.2,
+                economicCost: 0.001,
+                triggersResponse: { China: 0.2 },
+                implementations: [
+                    { text: 'Taiwan opens new trade office in Central European capital', statement: 'MOFA: "We build friendships one relationship at a time."' },
+                    { text: 'Taipei announces $50M humanitarian aid package for Ukraine', statement: 'President: "Democracies must support each other."' },
+                ]
+            },
+            tw_dip_intl_org_campaign: {
+                id: 'tw_dip_intl_org_campaign',
+                name: 'Int\'l Org Campaign',
+                category: 'diplomatic',
+                description: 'Push for WHO observer status, CPTPP membership.',
+                autonomyEffect: 0.3,
+                economicCost: 0.0005,
+                triggersResponse: { China: 0.9 },
+                implementations: [
+                    { text: 'Taiwan formally applies for WHO observer status', statement: 'Health Minister: "Pandemic preparedness requires Taiwan\'s participation."' },
+                    { text: 'Taipei submits CPTPP membership application', statement: 'Economics Minister: "We meet all the high standards required."' },
+                ]
+            },
+            tw_dip_declare_independence: {
+                id: 'tw_dip_declare_independence',
+                name: 'Declare Independence',
+                category: 'diplomatic',
+                description: 'Constitutional referendum declaring Taiwan not part of China. THE red line.',
+                autonomyEffect: 10,
+                economicCost: 0.005,
+                connectionEffects: { ch_tw_diplomatic: -0.5, ch_tw_military: 0.4, tw_us_diplomatic: 0.1 },
+                triggersResponse: { China: 1.0, US: 0.9 },
+                isGameChanger: true,
+                declaresIndependence: true,
+                implementations: [
+                    { text: 'Taiwan holds constitutional referendum on independence', statement: 'President: "The people have spoken. Our sovereignty is non-negotiable."' },
+                ]
+            },
+            tw_con_affirm_one_china: {
+                id: 'tw_con_affirm_one_china',
+                name: 'Affirm One China',
+                category: 'conciliatory',
+                description: 'Return to 1992 Consensus language. Major concession.',
+                autonomyEffect: -0.6,
+                economicCost: 0,
+                connectionEffects: { ch_tw_diplomatic: 0.15, ch_tw_economic: 0.05 },
+                triggersResponse: { China: 0.0 },
+                isDeescalatory: true,
+                implementations: [
+                    { text: 'President signals acceptance of "1992 Consensus" framework', statement: 'MAC: "We choose dialogue over confrontation."' },
+                ]
+            },
+            tw_con_one_country_two_systems: {
+                id: 'tw_con_one_country_two_systems',
+                name: 'Accept "One Country, Two Systems"',
+                category: 'conciliatory',
+                description: 'Accept Beijing\'s framework for reunification. Effectively surrenders sovereignty.',
+                autonomyEffect: -50,
+                economicCost: 0,
+                connectionEffects: { ch_tw_diplomatic: 0.5, ch_tw_economic: 0.3, tw_us_diplomatic: -0.3, tw_us_military: -0.4 },
+                triggersResponse: { China: 0.0, US: 0.9 },
+                isGameChanger: true,
+                isSurrender: true,
+                implementations: [
+                    { text: 'President accepts Beijing\'s "One Country, Two Systems" proposal', statement: 'President: "We choose peace and prosperity over confrontation."' },
+                ]
+            },
+            tw_tech_silicon_shield: {
+                id: 'tw_tech_silicon_shield',
+                name: 'Signal Silicon Shield',
+                category: 'tech',
+                description: 'Publicly emphasize global dependence on Taiwan chips.',
+                autonomyEffect: 0.2,
+                economicCost: 0,
+                triggersResponse: { China: 0.2 },
+                implementations: [
+                    { text: 'TSMC chairman addresses global chip dependency at Davos', statement: 'TSMC: "Taiwan produces 90% of advanced chips. The world needs stability here."' },
+                ]
+            },
+            tw_res_civil_defense: {
+                id: 'tw_res_civil_defense',
+                name: 'Civil Defense Training',
+                category: 'resilience',
+                description: 'Improve civilian emergency preparedness.',
+                autonomyEffect: 0.2,
+                defenseValue: 0.01,
+                economicCost: 0.0005,
+                triggersResponse: { China: 0.02 },
+                implementations: [
+                    { text: 'Taiwan expands mandatory civil defense training program', statement: 'Interior Minister: "Every citizen can contribute to resilience."' },
+                ]
+            }
+        };
+
+        // NOTE: Donald Trump is President (inaugurated January 2025)
+        const US_ACTIONS = {
+            do_nothing: { ...DO_NOTHING_ACTION, credibilityEffect: -0.02 },
+            write_in: WRITE_IN_ACTION,
+            us_mil_arms_sale_routine: {
+                id: 'us_mil_arms_sale_routine',
+                name: 'Routine Arms Sale',
+                category: 'military',
+                description: 'Standard arms sales under Taiwan Relations Act.',
+                credibilityEffect: 0.05,
+                economicCost: 0,
+                connectionEffects: { tw_us_military: 0.03 },
+                targetEffects: { taiwan: { militaryReadiness: 0.02 } },
+                triggersResponse: { China: 0.7 },
+                implementations: [
+                    { text: 'State Dept approves $500M defensive arms package to Taiwan', statement: 'Trump on Truth Social: "Great deal for Taiwan, GREAT deal for American workers. More coming!"' },
+                    { text: 'Pentagon notifies Congress of Taiwan spare parts sale', statement: 'SecDef Hegseth: "We\'re rebuilding our defense industrial base while helping our friends."' },
+                    { text: 'White House confirms Taiwan weapons sale amid China protests', statement: 'Trump: "China is very upset. That\'s too bad. Taiwan pays their bills, unlike some countries!"' },
+                ]
+            },
+            us_mil_arms_sale_major: {
+                id: 'us_mil_arms_sale_major',
+                name: 'Major Arms Package',
+                category: 'military',
+                description: 'Large weapons package (F-16s, HIMARS, submarines).',
+                credibilityEffect: 0.1,
+                economicCost: 0.01,
+                connectionEffects: { tw_us_military: 0.05, ch_us_diplomatic: -0.05 },
+                targetEffects: { taiwan: { militaryReadiness: 0.05 } },
+                triggersResponse: { China: 0.9 },
+                implementations: [
+                    { text: 'White House announces $8B comprehensive Taiwan defense package', statement: 'Trump: "MASSIVE arms deal with Taiwan! They\'re paying full price - no discounts. America First means BUSINESS!"' },
+                    { text: 'Pentagon fast-tracks F-16V delivery to Taiwan', statement: 'Trump on Truth Social: "Beautiful F-16s going to Taiwan. Best planes in the world. Xi is not happy - TOO BAD!"' },
+                    { text: 'US approves submarine technology transfer to Taiwan', statement: 'SecDef: "President Trump is showing strength. China respects strength."' },
+                ]
+            },
+            us_mil_freedom_navigation: {
+                id: 'us_mil_freedom_navigation',
+                name: 'Taiwan Strait Transit',
+                category: 'military',
+                description: 'Send warships through Taiwan Strait.',
+                credibilityEffect: 0.05,
+                economicCost: 0.001,
+                connectionEffects: { ch_us_military: 0.05 },
+                triggersResponse: { China: 0.5 },
+                implementations: [
+                    { text: 'USS destroyer conducts Taiwan Strait transit', statement: 'Trump: "Our BEAUTIFUL Navy can go anywhere in international waters. China knows it!"' },
+                    { text: 'US-Japan naval group transits Taiwan Strait', statement: 'NSA Waltz: "Freedom of navigation is non-negotiable. Period."' },
+                    { text: 'Guided missile cruiser passes through Taiwan Strait', statement: 'Pentagon: "Routine transit. Nothing to see here, but China sees it."' },
+                ]
+            },
+            us_mil_carrier_deployment: {
+                id: 'us_mil_carrier_deployment',
+                name: 'Carrier Group Deployment',
+                category: 'military',
+                description: 'Deploy carrier strike group near Taiwan. Major show of force.',
+                credibilityEffect: 0.15,
+                economicCost: 0.02,
+                connectionEffects: { tw_us_military: 0.1, ch_us_military: 0.15 },
+                triggersResponse: { China: 0.9 },
+                isEscalatory: true,
+                implementations: [
+                    { text: 'USS Reagan carrier strike group repositions to Philippine Sea', statement: 'Trump: "Sent our INCREDIBLE carriers to the Pacific. Most powerful ships ever built. Xi knows what\'s up!"' },
+                    { text: 'Two carrier groups conduct exercises east of Taiwan', statement: 'Trump on Truth Social: "TWO carrier groups! Nobody has carriers like us. China is watching very closely!"' },
+                    { text: 'Amphibious ready group surges to western Pacific', statement: 'SecDef Hegseth: "Peace through strength. President Trump\'s doctrine in action."' },
+                ]
+            },
+            us_dip_high_level_visit: {
+                id: 'us_dip_high_level_visit',
+                name: 'High-Level Visit',
+                category: 'diplomatic',
+                description: 'Send senior official to Taiwan.',
+                credibilityEffect: 0.1,
+                economicCost: 0,
+                connectionEffects: { tw_us_diplomatic: 0.1, ch_us_diplomatic: -0.1 },
+                targetEffects: { taiwan: { autonomy: 0.5 } },
+                triggersResponse: { China: 1.0 },
+                implementations: [
+                    { text: 'House Speaker lands in Taiwan on congressional delegation', statement: 'Trump: "Great visit to Taiwan. They love America! Unlike the radical left, Taiwan appreciates us."' },
+                    { text: 'Cabinet secretary makes surprise Taiwan stopover', statement: 'Secretary Rubio: "Taiwan is a beacon of freedom. The President stands with free people everywhere."' },
+                    { text: 'Senior advisor visits Taipei amid Chinese exercises', statement: 'Trump: "Sent my people to Taiwan. China doesn\'t like it? They should\'ve thought about that before the tariffs!"' },
+                ]
+            },
+            us_dip_strategic_clarity: {
+                id: 'us_dip_strategic_clarity',
+                name: 'Strategic Clarity',
+                category: 'diplomatic',
+                description: 'Explicitly commit to defend Taiwan. Ends ambiguity.',
+                credibilityEffect: 0.25,
+                economicCost: 0,
+                connectionEffects: { tw_us_military: 0.2, tw_us_diplomatic: 0.1, ch_us_diplomatic: -0.15 },
+                targetEffects: { taiwan: { autonomy: 1 } },
+                triggersResponse: { China: 1.0 },
+                isGameChanger: true,
+                isStrategicClarity: true,
+                implementations: [
+                    { text: 'President explicitly commits US to defend Taiwan if attacked', statement: 'Trump: "I spoke to Xi. Told him very clearly - you attack Taiwan, you\'re attacking us. He understood. We have a good relationship, but he understood."' },
+                ]
+            },
+            us_dip_condemn_exercise: {
+                id: 'us_dip_condemn_exercise',
+                name: 'Condemn PLA Actions',
+                category: 'diplomatic',
+                description: 'Issue strong statements against Chinese military activities.',
+                credibilityEffect: 0.03,
+                economicCost: 0,
+                connectionEffects: { ch_us_diplomatic: -0.03 },
+                triggersResponse: { China: 0.2 },
+                implementations: [
+                    { text: 'White House condemns PLA exercises as "provocative"', statement: 'Trump on Truth Social: "China playing games with their military near Taiwan. Not smart! We\'re watching."' },
+                    { text: 'NSC calls Chinese military activities "dangerous"', statement: 'NSA Waltz: "The President has made clear this kind of behavior has consequences."' },
+                    { text: 'State Dept summons Chinese ambassador over exercises', statement: 'Rubio: "Xi needs to understand America isn\'t going to sit by quietly. Those days are over."' },
+                ]
+            },
+            us_dip_maintain_ambiguity: {
+                id: 'us_dip_maintain_ambiguity',
+                name: 'Maintain Ambiguity',
+                category: 'diplomatic',
+                description: 'Continue strategic ambiguity on Taiwan defense.',
+                credibilityEffect: 0,
+                economicCost: 0,
+                triggersResponse: { China: 0.0 },
+                implementations: [
+                    { text: 'White House declines to clarify Taiwan defense commitment', statement: 'Press Secretary: "The President keeps his options open. That\'s called being smart."' },
+                    { text: 'Trump deflects Taiwan question in press conference', statement: 'Trump: "I have a very good relationship with President Xi. Very good. We\'ll see what happens with Taiwan."' },
+                    { text: 'Administration maintains studied silence on Taiwan policy', statement: 'Senior official: "Strategic ambiguity has worked for 50 years. The President understands leverage."' },
+                ]
+            },
+            us_econ_sanctions_targeted: {
+                id: 'us_econ_sanctions_targeted',
+                name: 'Targeted Sanctions',
+                category: 'economic',
+                description: 'Sanction specific Chinese entities.',
+                credibilityEffect: 0.05,
+                economicCost: 0.005,
+                connectionEffects: { ch_us_economic: -0.05 },
+                targetEffects: { china: { economicCapacity: -0.01 } },
+                triggersResponse: { China: 0.6 },
+                implementations: [
+                    { text: 'Treasury sanctions PLA-linked entities over Taiwan coercion', statement: 'Trump: "Big sanctions on Chinese military companies. They thought they could bully Taiwan? WRONG!"' },
+                    { text: 'US blacklists Chinese defense firms', statement: 'Treasury: "These entities threaten our national security. The President takes a hard line."' },
+                ]
+            },
+            us_econ_chip_export_controls: {
+                id: 'us_econ_chip_export_controls',
+                name: 'Chip Export Controls',
+                category: 'economic',
+                description: 'Tighten semiconductor export restrictions to China.',
+                credibilityEffect: 0.05,
+                economicCost: 0.01,
+                connectionEffects: { ch_us_economic: -0.1 },
+                targetEffects: { china: { economicCapacity: -0.02 } },
+                triggersResponse: { China: 0.8 },
+                implementations: [
+                    { text: 'Commerce announces sweeping new chip export restrictions', statement: 'Trump: "No more advanced chips for China! They\'ve been stealing our technology for years. It stops NOW."' },
+                    { text: 'US bans AI chip sales to Chinese companies', statement: 'Commerce Secretary: "President Trump is protecting American innovation. China has to play fair or not at all."' },
+                ]
+            },
+            us_econ_trade_deal_taiwan: {
+                id: 'us_econ_trade_deal_taiwan',
+                name: 'Taiwan Trade Deal',
+                category: 'economic',
+                description: 'Negotiate trade agreement with Taiwan.',
+                credibilityEffect: 0.05,
+                economicCost: 0,
+                connectionEffects: { tw_us_economic: 0.15 },
+                targetEffects: { taiwan: { autonomy: 0.3 } },
+                triggersResponse: { China: 0.7 },
+                implementations: [
+                    { text: 'US-Taiwan sign bilateral trade agreement', statement: 'Trump: "HUGE trade deal with Taiwan! They make the best chips, we have the best market. Win-win. China is very jealous!"' },
+                    { text: 'White House announces Taiwan trade framework', statement: 'USTR: "The President delivers results. This deal is worth billions to American workers."' },
+                ]
+            }
+        };
+
+        // US Attention Events (15% chance per turn)
+        const US_ATTENTION_EVENTS = [
+            { id: 'immigration_crisis', name: 'Immigration Crisis', effect: { attentionPenalty: 0.3, duration: 2 }, headline: 'BREAKING: Record migrant arrivals at southern border' },
+            { id: 'middle_east_flareup', name: 'Middle East Crisis', effect: { attentionPenalty: 0.4, duration: 3 }, headline: 'URGENT: Escalation in Middle East draws US resources' },
+            { id: 'domestic_political_crisis', name: 'Domestic Political Crisis', effect: { attentionPenalty: 0.35, duration: 2 }, headline: 'DEVELOPING: Congressional investigation paralyzes administration' },
+            { id: 'economic_turbulence', name: 'Economic Turbulence', effect: { attentionPenalty: 0.25, duration: 2 }, headline: 'MARKETS: Wall Street turmoil forces policy pivot' },
+            { id: 'natural_disaster', name: 'Natural Disaster', effect: { attentionPenalty: 0.3, duration: 2 }, headline: 'EMERGENCY: President declares disaster in multiple states' },
+            { id: 'russia_provocation', name: 'Russia Provocation', effect: { attentionPenalty: 0.35, duration: 3 }, headline: 'ALERT: Russian military movements trigger NATO consultations' },
+            { id: 'election_season', name: 'Election Season', effect: { attentionPenalty: 0.4, duration: 4 }, headline: 'POLITICS: Election fever grips nation as polls tighten' },
+        ];
+
+        // =====================================================================
+        // GAME LOGIC
+        // =====================================================================
+
+        const calculateEscalation = (state) => {
+            const militaryTension = (state.connections.ch_tw_military + state.connections.ch_us_military) / 2;
+            const diplomaticTension = 1 - (state.connections.ch_tw_diplomatic + state.connections.ch_us_diplomatic) / 2;
+            const taiwanPressure = (100 - state.taiwan.autonomy) / 100;
+            return Math.round((militaryTension * 40 + diplomaticTension * 30 + taiwanPressure * 30));
+        };
+
+        const initializeGameState = (playerGovernment) => ({
+            turn: 0,
+            year: 2025,
+            playerGovernment,
+            gameOver: false,
+            outcome: null,
+            usedImplementations: {},
+
+            china: {
+                prestige: 50,
+                taiwanControl: 10,
+                militaryReadiness: 0.65,
+                economicCapacity: 1.0,
+                taiwanSalience: 0.55,
+                economicSalience: 0.70
+            },
+
+            taiwan: {
+                autonomy: 50,
+                militaryReadiness: 0.45,
+                willToResist: 0.65,
+                economicCapacity: 1.0,
+                diplomaticAllies: 13,
+                domesticUnity: 0.6
+            },
+
+            // Updated US values - strategic ambiguity as default, harder to reach 100%
+            us: {
+                credibility: 0.5,  // Moderate - ambiguity
+                signaledCommitment: 0.35,  // Low - ambiguity is default
+                attention: 0.7,  // Somewhat distracted by other priorities
+                attentionEventTurns: 0
+            },
+
+            connections: {
+                ch_tw_diplomatic: 0.2,
+                ch_tw_military: 0.3,
+                ch_tw_economic: 0.6,
+                ch_us_diplomatic: 0.4,  // Has floor at 0.10
+                ch_us_military: 0.2,
+                ch_us_economic: 0.7,
+                tw_us_diplomatic: 0.6,  // Has ceiling at 0.85
+                tw_us_military: 0.5,    // Has ceiling at 0.80
+                tw_us_economic: 0.5
+            },
+
+            environment: {
+                independenceDeclared: false,
+                exerciseOngoing: false,
+                crisisOngoing: false,
+                internationalAttention: 0.3
+            },
+
+            history: [],
+            currentTurnEvents: [],
+            independenceAnalysis: null  // For storing Claude's analysis
+        });
+
+        // Apply dampening for specific connections (matching base model)
+        const applyConnectionDelta = (connections, key, delta) => {
+            let current = connections[key];
+            let dampened = delta;
+
+            // CH-US diplomatic: harder to drive below 0.15
+            if (key === 'ch_us_diplomatic' && delta < 0 && current < 0.25) {
+                const dampening = Math.max(0.2, current / 0.25);
+                dampened = delta * dampening;
+                if (current + dampened < 0.10) {
+                    dampened = Math.max(delta * 0.1, 0.10 - current);
+                }
+            }
+            // TW-US diplomatic: harder to drive above 0.85
+            else if (key === 'tw_us_diplomatic' && delta > 0 && current > 0.75) {
+                const dampening = Math.max(0.2, (1.0 - current) / 0.25);
+                dampened = delta * dampening;
+                if (current + dampened > 0.85) {
+                    dampened = Math.min(delta * 0.1, 0.85 - current);
+                }
+            }
+            // TW-US military: harder to drive above 0.80
+            else if (key === 'tw_us_military' && delta > 0 && current > 0.70) {
+                const dampening = Math.max(0.2, (1.0 - current) / 0.30);
+                dampened = delta * dampening;
+                if (current + dampened > 0.80) {
+                    dampened = Math.min(delta * 0.1, 0.80 - current);
+                }
+            }
+
+            return Math.max(0, Math.min(1, current + dampened));
+        };
+
+        // Apply dampening for US credibility (harder to reach 100%)
+        const applyCredibilityDelta = (current, delta, isStrategicClarity = false) => {
+            let dampened = delta;
+            if (delta > 0 && current > 0.6) {
+                const dampening = Math.max(0.2, (1.0 - current) / 0.4);
+                dampened = delta * dampening;
+                // Soft ceiling at 0.80 unless strategic clarity
+                if (!isStrategicClarity && current + dampened > 0.80) {
+                    dampened = Math.min(delta * 0.1, 0.80 - current);
+                }
+            }
+            return Math.max(0, Math.min(1, current + dampened));
+        };
+
+        const generateStatement = (action, agent, gameState, usedImplementations) => {
+            const impls = action.implementations || [];
+            if (impls.length === 0) {
+                return { text: `${agent} takes action: ${action.name}`, statement: '' };
+            }
+
+            const actionUsed = usedImplementations[action.id] || [];
+            const unusedImpls = impls.filter((_, idx) => !actionUsed.includes(idx));
+
+            let selectedImpl, selectedIdx;
+            if (unusedImpls.length > 0) {
+                selectedIdx = impls.indexOf(unusedImpls[Math.floor(Math.random() * unusedImpls.length)]);
+            } else {
+                selectedIdx = Math.floor(Math.random() * impls.length);
+            }
+            selectedImpl = impls[selectedIdx];
+
+            return { text: selectedImpl.text, statement: selectedImpl.statement, implIndex: selectedIdx };
+        };
+
+        // NOTE: Trump administration (Jan 2025+) - US responses reflect Trump admin style
+        const generateRhetoricalResponse = (respondingAgent, actingAgent, action, gameState) => {
+            const responses = {
+                China: {
+                    toTaiwan: ['MFA: "Taiwan authorities are playing with fire."', 'TAO: "We warn the DPP not to underestimate our determination."', 'Global Times: "Taiwan separatists are digging their own grave."'],
+                    toUS: ['MFA: "The US should stop interfering in China\'s internal affairs."', 'Chinese Embassy: "Such actions severely damage China-US relations."', 'MFA: "We urge Washington to honor its commitments on Taiwan."', 'Global Times: "Trump administration repeating mistakes of predecessors."']
+                },
+                Taiwan: {
+                    toChina: ['MAC: "We urge Beijing to respect cross-strait peace."', 'MOFA: "Intimidation will only strengthen Taiwan\'s resolve."', 'President: "Taiwan will not be bullied into submission."'],
+                    toUS: ['MOFA: "We thank President Trump for his strong support."', 'President: "Taiwan deeply values America\'s friendship under President Trump."', 'MOFA: "We appreciate the Trump administration\'s commitment to our security."']
+                },
+                US: {
+                    toChina: ['Trump on Truth Social: "China playing games again. Not good! We\'re watching very closely."', 'NSA Waltz: "The President takes a hard line on Chinese aggression."', 'Rubio: "Beijing should know America stands firm. This isn\'t the Obama years."', 'Trump: "Xi knows I like him, but this behavior? Not acceptable. We\'ll see what happens."', 'White House: "President Trump has made clear there will be consequences for provocation."'],
+                    toTaiwan: ['Trump: "Taiwan, great people. They pay their bills, unlike some countries. We support them!"', 'State Dept: "The Trump administration maintains strong unofficial relations with Taiwan."', 'NSA Waltz: "Taiwan is a critical partner. The President understands that."']
+                }
+            };
+
+            const key = `to${actingAgent}`;
+            const options = responses[respondingAgent]?.[key] || [];
+            return options[Math.floor(Math.random() * options.length)] || '';
+        };
+
+        const selectAIAction = (agent, gameState) => {
+            const actions = agent === 'China' ? CHINA_ACTIONS : agent === 'Taiwan' ? TAIWAN_ACTIONS : US_ACTIONS;
+
+            let bestAction = null;
+            let bestUtility = -Infinity;
+
+            Object.values(actions).forEach(action => {
+                if (action.isWriteIn) return;
+
+                if (action.isGameChanger || action.isGameEnder || action.isSurrender) {
+                    if (agent === 'China' && action.id === 'ch_mil_full_invasion') {
+                        if (gameState.china.militaryReadiness < 0.85 || !gameState.environment.independenceDeclared) return;
+                    }
+                    if (agent === 'Taiwan' && action.id === 'tw_dip_declare_independence') {
+                        if (gameState.us.credibility < 0.8 || gameState.taiwan.militaryReadiness < 0.5) return;
+                    }
+                    if (agent === 'Taiwan' && action.id === 'tw_con_one_country_two_systems') {
+                        if (gameState.taiwan.autonomy > 20 || gameState.taiwan.militaryReadiness > 0.3) return;
+                    }
+                }
+
+                let utility = Math.random() * 2;
+
+                if (agent === 'China') {
+                    utility += (action.prestigeGain || 0) * gameState.china.taiwanSalience;
+                    utility -= (action.economicCost || 0) * 100 * gameState.china.economicSalience;
+                    if (gameState.environment.independenceDeclared && action.isEscalatory) utility += 10;
+                } else if (agent === 'Taiwan') {
+                    utility += (action.autonomyEffect || 0) * 2;
+                    utility += (action.defenseValue || 0) * 10;
+                    utility -= (action.economicCost || 0) * 50;
+                    if (gameState.connections.ch_tw_military > 0.5 && !action.isDeescalatory) utility -= 2;
+                } else if (agent === 'US') {
+                    utility += (action.credibilityEffect || 0) * 10;
+                    utility -= (action.economicCost || 0) * 30;
+                    if (gameState.us.attention < 1.0 && action.id !== 'us_dip_maintain_ambiguity') utility *= gameState.us.attention;
+                    if (gameState.environment.exerciseOngoing && action.id === 'us_dip_condemn_exercise') utility += 5;
+                }
+
+                if (utility > bestUtility) {
+                    bestUtility = utility;
+                    bestAction = action;
+                }
+            });
+
+            return bestAction;
+        };
+
+        const applyActionEffects = (action, agent, gameState) => {
+            const newState = JSON.parse(JSON.stringify(gameState));
+            const changes = { connections: {}, stats: {} };
+
+            if (action.connectionEffects) {
+                Object.entries(action.connectionEffects).forEach(([key, delta]) => {
+                    const oldVal = newState.connections[key];
+                    newState.connections[key] = applyConnectionDelta(newState.connections, key, delta);
+                    changes.connections[key] = { old: oldVal, new: newState.connections[key], delta: newState.connections[key] - oldVal };
+                });
+            }
+
+            if (agent === 'China') {
+                if (action.prestigeGain) {
+                    const oldVal = newState.china.prestige;
+                    newState.china.prestige += action.prestigeGain;
+                    changes.stats['China Prestige'] = { old: oldVal, new: newState.china.prestige, delta: action.prestigeGain };
+                }
+                if (action.economicCost) newState.china.economicCapacity -= action.economicCost;
+                if (action.startsExercise) newState.environment.exerciseOngoing = true;
+                if (action.isGameEnder) {
+                    newState.gameOver = true;
+                    newState.outcome = 'invasion';
+                }
+            } else if (agent === 'Taiwan') {
+                if (action.autonomyEffect) {
+                    const oldVal = newState.taiwan.autonomy;
+                    newState.taiwan.autonomy = Math.max(0, Math.min(100, oldVal + action.autonomyEffect));
+                    changes.stats['Taiwan Autonomy'] = { old: oldVal, new: newState.taiwan.autonomy, delta: action.autonomyEffect };
+                }
+                if (action.defenseValue) {
+                    const oldVal = newState.taiwan.militaryReadiness;
+                    newState.taiwan.militaryReadiness = Math.max(0, Math.min(1, oldVal + action.defenseValue));
+                    changes.stats['Taiwan Defense'] = { old: oldVal * 100, new: newState.taiwan.militaryReadiness * 100, delta: action.defenseValue * 100 };
+                }
+                if (action.economicCost) newState.taiwan.economicCapacity -= action.economicCost;
+                if (action.declaresIndependence) {
+                    newState.environment.independenceDeclared = true;
+                    newState.environment.crisisOngoing = true;
+                }
+                if (action.isSurrender) {
+                    newState.gameOver = true;
+                    newState.outcome = 'peaceful_unification';
+                }
+            } else if (agent === 'US') {
+                if (action.credibilityEffect) {
+                    const oldVal = newState.us.credibility;
+                    newState.us.credibility = applyCredibilityDelta(oldVal, action.credibilityEffect, action.isStrategicClarity);
+                    changes.stats['US Credibility'] = { old: oldVal * 100, new: newState.us.credibility * 100, delta: (newState.us.credibility - oldVal) * 100 };
+                }
+                if (action.isStrategicClarity) {
+                    newState.us.signaledCommitment = 1.0;
+                    changes.stats['US Commitment'] = { old: gameState.us.signaledCommitment * 100, new: 100, delta: (1 - gameState.us.signaledCommitment) * 100 };
+                }
+            }
+
+            if (action.targetEffects) {
+                if (action.targetEffects.taiwan) {
+                    Object.entries(action.targetEffects.taiwan).forEach(([key, delta]) => {
+                        if (newState.taiwan[key] !== undefined) {
+                            newState.taiwan[key] += delta;
+                        }
+                    });
+                }
+                if (action.targetEffects.china) {
+                    Object.entries(action.targetEffects.china).forEach(([key, delta]) => {
+                        if (newState.china[key] !== undefined) {
+                            newState.china[key] += delta;
+                        }
+                    });
+                }
+            }
+
+            if (newState.taiwan.autonomy >= 100) {
+                newState.gameOver = true;
+                newState.outcome = 'taiwan_independence';
+            } else if (newState.taiwan.autonomy <= 0) {
+                newState.gameOver = true;
+                newState.outcome = 'peaceful_unification';
+            }
+
+            return { newState, changes };
+        };
+
+        // =====================================================================
+        // REACT COMPONENTS
+        // =====================================================================
+
+        const NetworkGraph = ({ connections }) => {
+            const [hoveredEdge, setHoveredEdge] = useState(null);
+            const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
+
+            const nodes = [
+                { id: 'china', label: 'China', x: 200, y: 50, color: '#ef4444' },
+                { id: 'taiwan', label: 'Taiwan', x: 80, y: 220, color: '#22c55e' },
+                { id: 'us', label: 'USA', x: 320, y: 220, color: '#3b82f6' }
+            ];
+
+            const edges = [
+                { id: 'ch_tw', from: 'china', to: 'taiwan', diplomatic: connections.ch_tw_diplomatic, military: connections.ch_tw_military, economic: connections.ch_tw_economic },
+                { id: 'ch_us', from: 'china', to: 'us', diplomatic: connections.ch_us_diplomatic, military: connections.ch_us_military, economic: connections.ch_us_economic },
+                { id: 'tw_us', from: 'taiwan', to: 'us', diplomatic: connections.tw_us_diplomatic, military: connections.tw_us_military, economic: connections.tw_us_economic }
+            ];
+
+            const getNode = (id) => nodes.find(n => n.id === id);
+
+            return (
+                <div className="relative" onMouseMove={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setMousePos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+                }}>
+                    <svg viewBox="0 0 400 280" className="w-full h-64">
+                        {edges.map((edge, idx) => {
+                            const from = getNode(edge.from);
+                            const to = getNode(edge.to);
+                            const angle = Math.atan2(to.y - from.y, to.x - from.x);
+                            const perpX = Math.sin(angle) * 8;
+                            const perpY = -Math.cos(angle) * 8;
+
+                            return (
+                                <g key={idx} onMouseEnter={() => setHoveredEdge(edge)} onMouseLeave={() => setHoveredEdge(null)} style={{ cursor: 'pointer' }}>
+                                    <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="transparent" strokeWidth={30} />
+                                    <line x1={from.x - perpX} y1={from.y - perpY} x2={to.x - perpX} y2={to.y - perpY} stroke="#60a5fa" strokeWidth={Math.max(1, edge.diplomatic * 6)} className="network-line" opacity={0.8} />
+                                    <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="#f87171" strokeWidth={Math.max(1, edge.military * 6)} className="network-line" opacity={0.8} />
+                                    <line x1={from.x + perpX} y1={from.y + perpY} x2={to.x + perpX} y2={to.y + perpY} stroke="#4ade80" strokeWidth={Math.max(1, edge.economic * 6)} className="network-line" opacity={0.8} />
+                                </g>
+                            );
+                        })}
+                        {nodes.map(node => (
+                            <g key={node.id}>
+                                <circle cx={node.x} cy={node.y} r={28} fill={node.color} stroke="white" strokeWidth={3} />
+                                <text x={node.x} y={node.y + 50} textAnchor="middle" fill="white" fontSize="12" fontWeight="bold">{node.label}</text>
+                            </g>
+                        ))}
+                        <g transform="translate(10, 10)">
+                            <rect x="0" y="0" width="12" height="12" fill="#60a5fa" rx="2"/><text x="16" y="10" fill="white" fontSize="10">Diplomatic</text>
+                            <rect x="0" y="16" width="12" height="12" fill="#f87171" rx="2"/><text x="16" y="26" fill="white" fontSize="10">Military</text>
+                            <rect x="0" y="32" width="12" height="12" fill="#4ade80" rx="2"/><text x="16" y="42" fill="white" fontSize="10">Economic</text>
+                        </g>
+                    </svg>
+                    {hoveredEdge && (
+                        <div className="connection-tooltip" style={{ left: mousePos.x + 10, top: mousePos.y - 60 }}>
+                            <div className="font-bold mb-1">{getNode(hoveredEdge.from).label} - {getNode(hoveredEdge.to).label}</div>
+                            <div className="text-blue-400">Diplomatic: {(hoveredEdge.diplomatic * 100).toFixed(0)}%</div>
+                            <div className="text-red-400">Military: {(hoveredEdge.military * 100).toFixed(0)}%</div>
+                            <div className="text-green-400">Economic: {(hoveredEdge.economic * 100).toFixed(0)}%</div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const ActionCard = ({ action, onClick, disabled }) => {
+            const categoryColors = {
+                military: 'border-red-500 hover:bg-red-900/30',
+                diplomatic: 'border-blue-500 hover:bg-blue-900/30',
+                economic: 'border-green-500 hover:bg-green-900/30',
+                information: 'border-purple-500 hover:bg-purple-900/30',
+                tech: 'border-yellow-500 hover:bg-yellow-900/30',
+                resilience: 'border-orange-500 hover:bg-orange-900/30',
+                conciliatory: 'border-teal-500 hover:bg-teal-900/30',
+                passive: 'border-gray-500 hover:bg-gray-700/30',
+                custom: 'border-pink-500 hover:bg-pink-900/30'
+            };
+
+            const categoryIcons = {
+                military: '⚔️', diplomatic: '🤝', economic: '💰', information: '📡',
+                tech: '💻', resilience: '🛡️', conciliatory: '🕊️', passive: '⏸️', custom: '✍️'
+            };
+
+            return (
+                <button
+                    onClick={() => onClick(action)}
+                    disabled={disabled}
+                    className={`relative has-tooltip p-4 rounded-lg border-2 text-left transition-all duration-200 ${categoryColors[action.category] || 'border-gray-500'} ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer action-card'} bg-gray-800/50`}
+                >
+                    {action.description && <div className="tooltip">{action.description}</div>}
+                    <div className="flex items-center gap-2 mb-2">
+                        <span className="text-xl">{categoryIcons[action.category]}</span>
+                        <span className="font-bold text-white">{action.name}</span>
+                    </div>
+                    <div className="text-xs text-gray-400 capitalize">{action.category}</div>
+                </button>
+            );
+        };
+
+        const StatBar = ({ label, value, max = 100, color = 'blue' }) => {
+            const percentage = (value / max) * 100;
+            const colorClasses = { blue: 'bg-blue-500', red: 'bg-red-500', green: 'bg-green-500', yellow: 'bg-yellow-500' };
+            return (
+                <div className="mb-2">
+                    <div className="flex justify-between text-sm mb-1">
+                        <span className="text-gray-300">{label}</span>
+                        <span className="text-white font-bold">{typeof value === 'number' ? value.toFixed(1) : value}</span>
+                    </div>
+                    <div className="w-full bg-gray-700 rounded-full h-2">
+                        <div className={`${colorClasses[color]} h-2 rounded-full transition-all duration-500`} style={{ width: `${Math.min(100, Math.max(0, percentage))}%` }} />
+                    </div>
+                </div>
+            );
+        };
+
+        const ChangeIndicator = ({ changes }) => {
+            if (!changes || (Object.keys(changes.connections || {}).length === 0 && Object.keys(changes.stats || {}).length === 0)) return null;
+            const formatChange = (delta) => delta > 0 ? <span className="stat-change-positive">+{delta.toFixed(1)}</span> : delta < 0 ? <span className="stat-change-negative">{delta.toFixed(1)}</span> : <span>0</span>;
+            const connectionLabels = { ch_tw_diplomatic: 'CH-TW Dip', ch_tw_military: 'CH-TW Mil', ch_tw_economic: 'CH-TW Econ', ch_us_diplomatic: 'CH-US Dip', ch_us_military: 'CH-US Mil', ch_us_economic: 'CH-US Econ', tw_us_diplomatic: 'TW-US Dip', tw_us_military: 'TW-US Mil', tw_us_economic: 'TW-US Econ' };
+            return (
+                <div className="mt-2 p-2 bg-gray-900/50 rounded text-xs">
+                    <div className="font-semibold text-gray-400 mb-1">Effects:</div>
+                    <div className="grid grid-cols-2 gap-1">
+                        {Object.entries(changes.stats || {}).map(([key, val]) => <div key={key}><span className="text-gray-400">{key}: </span>{formatChange(val.delta)}</div>)}
+                        {Object.entries(changes.connections || {}).map(([key, val]) => <div key={key}><span className="text-gray-400">{connectionLabels[key]}: </span>{formatChange(val.delta * 100)}%</div>)}
+                    </div>
+                </div>
+            );
+        };
+
+        const TurnNarrative = ({ events }) => {
+            if (!events || events.length === 0) return null;
+            return (
+                <div className="bg-gray-800 rounded-lg p-4 mb-4 border border-gray-700">
+                    <h3 className="text-lg font-bold text-white mb-3">This Quarter's Events</h3>
+                    <div className="space-y-4">
+                        {events.map((event, idx) => (
+                            <div key={idx} className={`response-bubble ${event.agent?.toLowerCase() || event.type}`}>
+                                {event.agent && <div className="font-bold text-sm mb-1">{event.agent === 'China' ? '🇨🇳' : event.agent === 'Taiwan' ? '🇹🇼' : event.agent === 'US' ? '🇺🇸' : '📰'} {event.agent} {event.isRhetorical ? '(Response)' : '(Action)'}</div>}
+                                {event.type === 'us_event' && <div className="font-bold text-sm mb-1 text-yellow-400">⚠️ US Distraction Event</div>}
+                                {event.type === 'media' && <div className="font-bold text-sm mb-1 text-purple-400">📺 Media</div>}
+                                {event.type === 'analysis' && <div className="font-bold text-sm mb-1 text-cyan-400">🔍 Strategic Analysis</div>}
+                                <p className="text-gray-200 text-sm whitespace-pre-wrap">{event.text}</p>
+                                {event.statement && <p className="text-gray-400 text-sm italic mt-1">{event.statement}</p>}
+                                {event.changes && <ChangeIndicator changes={event.changes} />}
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        const WriteInModal = ({ onSubmit, onCancel, government }) => {
+            const [customAction, setCustomAction] = useState('');
+            return (
+                <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+                    <div className="bg-gray-800 rounded-xl p-6 max-w-lg w-full">
+                        <h3 className="text-xl font-bold text-white mb-4">Write Your Own Action</h3>
+                        <p className="text-gray-400 text-sm mb-4">Describe the policy action you want {government} to take. Claude AI will interpret its effects and generate responses from other governments.</p>
+                        <textarea
+                            value={customAction}
+                            onChange={(e) => setCustomAction(e.target.value)}
+                            placeholder={`Example: "${government === 'China' ? 'Announce a new cross-strait bridge project to Kinmen' : government === 'Taiwan' ? 'Invite the Dalai Lama to visit Taipei' : 'Secretly deploy special forces advisors to Taiwan'}"`}
+                            className="w-full h-32 bg-gray-700 text-white rounded-lg p-3 mb-4 resize-none"
+                        />
+                        <div className="flex gap-3 justify-end">
+                            <button onClick={onCancel} className="px-4 py-2 bg-gray-600 hover:bg-gray-500 rounded-lg">Cancel</button>
+                            <button onClick={() => onSubmit(customAction)} disabled={!customAction.trim()} className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg disabled:opacity-50">Submit</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // =====================================================================
+        // MAIN GAME COMPONENT
+        // =====================================================================
+
+        const CrossStraitGame = () => {
+            const [screen, setScreen] = useState('setup');
+            const [gameState, setGameState] = useState(null);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [showWriteIn, setShowWriteIn] = useState(false);
+            const [processingMessage, setProcessingMessage] = useState('');
+
+            const startGame = (government) => {
+                setGameState(initializeGameState(government));
+                setScreen('playing');
+            };
+
+            const processWriteInAction = async (customActionText, gameState) => {
+                const systemPrompt = `You are analyzing a custom policy action in a Cross-Strait geopolitical simulation game. The player controls ${gameState.playerGovernment}.
+
+IMPORTANT CONTEXT: Donald Trump is the US President (inaugurated January 2025). His administration includes Secretary of State Marco Rubio, NSA Mike Waltz, and SecDef Pete Hegseth. US responses should reflect the Trump administration's characteristic style - direct, transactional, focused on deals and strength, often communicated via Truth Social.
+
+Current game state:
+- Taiwan autonomy: ${gameState.taiwan.autonomy.toFixed(1)}/100
+- China prestige: ${gameState.china.prestige.toFixed(0)}
+- US credibility: ${(gameState.us.credibility * 100).toFixed(0)}%
+- US commitment: ${(gameState.us.signaledCommitment * 100).toFixed(0)}%
+- CH-TW diplomatic: ${(gameState.connections.ch_tw_diplomatic * 100).toFixed(0)}%
+- CH-TW military tension: ${(gameState.connections.ch_tw_military * 100).toFixed(0)}%
+- TW-US military: ${(gameState.connections.tw_us_military * 100).toFixed(0)}%
+- Independence declared: ${gameState.environment.independenceDeclared}
+
+You must respond in valid JSON format only, no markdown.`;
+
+                const prompt = `The player (${gameState.playerGovernment}) wants to: "${customActionText}"
+
+Respond with ONLY a JSON object (no markdown) containing:
+{
+  "actionDescription": "One sentence describing what happens",
+  "officialStatement": "A quote from a government spokesperson (if US, use Trump admin style - direct, transactional, often via Truth Social)",
+  "effects": {
+    "prestigeChange": number (-5 to 10),
+    "autonomyChange": number (-2 to 2),
+    "credibilityChange": number (-0.1 to 0.1),
+    "connectionChanges": { "ch_tw_diplomatic": number, "ch_tw_military": number, "tw_us_military": number, etc }
+  },
+  "chinaResponse": "China's rhetorical response or 'none'",
+  "taiwanResponse": "Taiwan's rhetorical response or 'none'",
+  "usResponse": "US rhetorical response in Trump admin voice (Trump himself, Rubio, Waltz, etc.) or 'none'"
+}`;
+
+                try {
+                    const response = await callClaudeAPI(prompt, systemPrompt);
+                    const parsed = JSON.parse(response);
+                    return {
+                        action: {
+                            id: 'custom',
+                            name: customActionText.substring(0, 30) + '...',
+                            category: 'custom',
+                            implementations: [{ text: parsed.actionDescription, statement: parsed.officialStatement }],
+                            prestigeGain: parsed.effects?.prestigeChange || 0,
+                            autonomyEffect: parsed.effects?.autonomyChange || 0,
+                            credibilityEffect: parsed.effects?.credibilityChange || 0,
+                            connectionEffects: parsed.effects?.connectionChanges || {}
+                        },
+                        responses: {
+                            China: parsed.chinaResponse !== 'none' ? parsed.chinaResponse : null,
+                            Taiwan: parsed.taiwanResponse !== 'none' ? parsed.taiwanResponse : null,
+                            US: parsed.usResponse !== 'none' ? parsed.usResponse : null
+                        }
+                    };
+                } catch (error) {
+                    console.error('Error processing write-in:', error);
+                    return {
+                        action: { id: 'custom', name: customActionText.substring(0, 30) + '...', category: 'custom', prestigeGain: 0, autonomyEffect: 0, credibilityEffect: 0, connectionEffects: {}, implementations: [{ text: customActionText, statement: 'Action taken.' }] },
+                        responses: {}
+                    };
+                }
+            };
+
+            const analyzeIndependenceDeclaration = async (gameState) => {
+
+                const systemPrompt = `You are a geopolitical analyst providing a detailed narrative analysis of decision-making processes following Taiwan's declaration of independence in a simulation game. Write in a dramatic, documentary-style narrative voice.
+
+CRITICAL CONTEXT: Donald Trump is the US President (inaugurated January 2025, his second term). His key officials include Secretary of State Marco Rubio, National Security Advisor Mike Waltz, and Secretary of Defense Pete Hegseth. When depicting the White House scene, capture Trump's characteristic decision-making style - transactional thinking, personal relationships with leaders like Xi, concern for deals and leverage, direct communication style. Trump may communicate decisions via Truth Social.`;
+
+                const prompt = `Taiwan has just declared independence from China. Analyze the internal decision-making processes in Beijing and Washington (under President Trump's second administration).
+
+Current game state:
+- Taiwan autonomy: ${gameState.taiwan.autonomy.toFixed(1)}/100
+- Taiwan military readiness: ${(gameState.taiwan.militaryReadiness * 100).toFixed(0)}%
+- China prestige: ${gameState.china.prestige.toFixed(0)}
+- China military readiness: ${(gameState.china.militaryReadiness * 100).toFixed(0)}%
+- US credibility: ${(gameState.us.credibility * 100).toFixed(0)}%
+- US commitment level: ${(gameState.us.signaledCommitment * 100).toFixed(0)}%
+- US attention (distraction level): ${(gameState.us.attention * 100).toFixed(0)}%
+- CH-US diplomatic ties: ${(gameState.connections.ch_us_diplomatic * 100).toFixed(0)}%
+- CH-US economic ties: ${(gameState.connections.ch_us_economic * 100).toFixed(0)}%
+- TW-US military cooperation: ${(gameState.connections.tw_us_military * 100).toFixed(0)}%
+
+Write a 400-600 word dramatic narrative covering:
+1. The scene in Zhongnanhai as Chinese leaders (Xi Jinping and the Politburo Standing Committee) receive the news and debate their response
+2. The scene in the White House Situation Room as President Trump and his team (Rubio, Waltz, Hegseth) assess options - capture Trump's characteristic style
+3. Each side's calculation of risks and benefits
+4. End with their decisions: Does China invade/blockade or show restraint? Does the US commit to defend Taiwan or maintain ambiguity?
+
+End your response with a JSON block on its own line:
+{"chinaDecision": "invade" or "blockade" or "restraint", "usDecision": "defend" or "condemn" or "ambiguous"}
+
+Base the decisions on the game state - high Chinese military readiness and low US credibility should favor invasion, while strong US commitment should deter it.`;
+
+                try {
+                    const response = await callClaudeAPI(prompt, systemPrompt);
+
+                    // Extract JSON from end
+                    const jsonMatch = response.match(/\{[^{}]*"chinaDecision"[^{}]*\}/);
+                    let decisions = { chinaDecision: 'blockade', usDecision: 'condemn' };
+
+                    if (jsonMatch) {
+                        try {
+                            decisions = JSON.parse(jsonMatch[0]);
+                        } catch (e) {
+                            console.error('Failed to parse decision JSON');
+                        }
+                    }
+
+                    const narrativeText = response.replace(/\{[^{}]*"chinaDecision"[^{}]*\}/, '').trim();
+
+                    return {
+                        analysis: narrativeText,
+                        chinaDecision: decisions.chinaDecision,
+                        usDecision: decisions.usDecision
+                    };
+                } catch (error) {
+                    console.error('Error analyzing independence:', error);
+                    return {
+                        analysis: "The world holds its breath as Beijing and Washington deliberate...",
+                        chinaDecision: gameState.china.militaryReadiness > 0.75 ? 'invade' : 'restraint',
+                        usDecision: gameState.us.credibility > 0.5 ? 'defend' : 'condemn'
+                    };
+                }
+            };
+
+            const executePlayerAction = async (action) => {
+                if (isProcessing || gameState.gameOver) return;
+
+                if (action.isWriteIn) {
+                    setShowWriteIn(true);
+                    return;
+                }
+
+                setIsProcessing(true);
+                setProcessingMessage('Processing action...');
+
+                let newState = JSON.parse(JSON.stringify(gameState));
+                const turnEvents = [];
+
+                // Apply player action
+                const { newState: stateAfterPlayer, changes: playerChanges } = applyActionEffects(action, gameState.playerGovernment, newState);
+                newState = stateAfterPlayer;
+
+                const playerImpl = generateStatement(action, gameState.playerGovernment, newState, newState.usedImplementations);
+                if (playerImpl.implIndex !== undefined) {
+                    if (!newState.usedImplementations[action.id]) newState.usedImplementations[action.id] = [];
+                    newState.usedImplementations[action.id].push(playerImpl.implIndex);
+                }
+
+                turnEvents.push({ agent: gameState.playerGovernment, text: playerImpl.text, statement: playerImpl.statement, changes: playerChanges, isRhetorical: false });
+
+                // Check for independence declaration - special handling
+                if (action.declaresIndependence) {
+                    setProcessingMessage('Analyzing global response to independence declaration...');
+
+                    const analysis = await analyzeIndependenceDeclaration(newState);
+                    newState.independenceAnalysis = analysis;
+
+                    turnEvents.push({ type: 'analysis', text: analysis.analysis });
+
+                    // Apply China's decision
+                    if (analysis.chinaDecision === 'invade') {
+                        newState.gameOver = true;
+                        newState.outcome = 'invasion';
+                    } else if (analysis.chinaDecision === 'blockade') {
+                        newState.connections.ch_tw_military = 0.9;
+                        newState.connections.ch_tw_economic = 0.1;
+                        turnEvents.push({ agent: 'China', text: 'PLA initiates blockade operations around Taiwan', statement: 'MFA: "China will take all necessary measures to prevent secession."', isRhetorical: false });
+                    } else {
+                        // Restraint - Taiwan wins!
+                        newState.gameOver = true;
+                        newState.outcome = 'taiwan_independence_success';
+                        turnEvents.push({ agent: 'China', text: 'Beijing announces it will pursue "peaceful reunification through other means"', statement: 'Xi Jinping addresses the nation, calling for patience while condemning "separatist forces."', isRhetorical: false });
+                    }
+                } else {
+                    // Normal turn processing
+                    // US attention events
+                    if (gameState.playerGovernment !== 'US') {
+                        if (newState.us.attentionEventTurns > 0) {
+                            newState.us.attentionEventTurns--;
+                            if (newState.us.attentionEventTurns === 0) newState.us.attention = Math.min(1.0, newState.us.attention + 0.3);
+                        } else if (Math.random() < 0.15) {
+                            const usEvent = US_ATTENTION_EVENTS[Math.floor(Math.random() * US_ATTENTION_EVENTS.length)];
+                            newState.us.attention = Math.max(0.3, newState.us.attention - usEvent.effect.attentionPenalty);
+                            newState.us.attentionEventTurns = usEvent.effect.duration;
+                            turnEvents.push({ type: 'us_event', text: usEvent.headline });
+                        }
+                    }
+
+                    // Other governments respond
+                    const otherGovs = ['China', 'Taiwan', 'US'].filter(a => a !== gameState.playerGovernment);
+                    for (const gov of otherGovs) {
+                        if (newState.gameOver) break;
+
+                        const triggerProb = action.triggersResponse?.[gov] || 0;
+                        const responds = Math.random() < triggerProb;
+
+                        if (responds) {
+                            const rhetoric = generateRhetoricalResponse(gov, gameState.playerGovernment, action, newState);
+                            if (rhetoric) turnEvents.push({ agent: gov, text: rhetoric, isRhetorical: true });
+
+                            if (Math.random() < 0.5) {
+                                const aiAction = selectAIAction(gov, newState);
+                                if (aiAction) {
+                                    const { newState: stateAfterAI, changes: aiChanges } = applyActionEffects(aiAction, gov, newState);
+                                    newState = stateAfterAI;
+                                    const aiImpl = generateStatement(aiAction, gov, newState, newState.usedImplementations);
+                                    if (aiImpl.implIndex !== undefined) {
+                                        if (!newState.usedImplementations[aiAction.id]) newState.usedImplementations[aiAction.id] = [];
+                                        newState.usedImplementations[aiAction.id].push(aiImpl.implIndex);
+                                    }
+                                    turnEvents.push({ agent: gov, text: aiImpl.text, statement: aiImpl.statement, changes: aiChanges, isRhetorical: false });
+                                }
+                            }
+                        } else {
+                            const aiAction = selectAIAction(gov, newState);
+                            if (aiAction) {
+                                const { newState: stateAfterAI, changes: aiChanges } = applyActionEffects(aiAction, gov, newState);
+                                newState = stateAfterAI;
+                                const aiImpl = generateStatement(aiAction, gov, newState, newState.usedImplementations);
+                                if (aiImpl.implIndex !== undefined) {
+                                    if (!newState.usedImplementations[aiAction.id]) newState.usedImplementations[aiAction.id] = [];
+                                    newState.usedImplementations[aiAction.id].push(aiImpl.implIndex);
+                                }
+                                turnEvents.push({ agent: gov, text: aiImpl.text, statement: aiImpl.statement, changes: aiChanges, isRhetorical: false });
+                            }
+                        }
+                    }
+
+                    // Media
+                    const escalation = calculateEscalation(newState);
+                    const mediaReactions = escalation > 70 ? ['CNN: "We are closer to war than since 1996."', 'NYT: "The guardrails are coming off"'] : escalation > 40 ? ['FT: "Taiwan tensions cast shadow over chip supply"'] : ['Coverage returns to other news'];
+                    turnEvents.push({ type: 'media', text: mediaReactions[Math.floor(Math.random() * mediaReactions.length)] });
+                }
+
+                // Advance turn
+                newState.turn++;
+                if (newState.turn % 4 === 0) newState.year++;
+                newState.currentTurnEvents = turnEvents;
+                newState.history.push({ turn: newState.turn, playerAction: action.name, events: turnEvents });
+
+                if (newState.environment.exerciseOngoing && Math.random() < 0.3) newState.environment.exerciseOngoing = false;
+
+                await new Promise(resolve => setTimeout(resolve, 300));
+
+                setGameState(newState);
+                setIsProcessing(false);
+                setProcessingMessage('');
+
+                if (newState.gameOver) setScreen('ended');
+            };
+
+            const handleWriteInSubmit = async (customActionText) => {
+                setShowWriteIn(false);
+                setIsProcessing(true);
+                setProcessingMessage('Claude is interpreting your action...');
+
+                const result = await processWriteInAction(customActionText, gameState);
+                await executePlayerAction(result.action);
+            };
+
+            const getAvailableActions = () => {
+                const actions = gameState.playerGovernment === 'China' ? CHINA_ACTIONS : gameState.playerGovernment === 'Taiwan' ? TAIWAN_ACTIONS : US_ACTIONS;
+                return Object.values(actions);
+            };
+
+            const getOutcomeText = () => {
+                switch (gameState?.outcome) {
+                    case 'invasion':
+                        return { title: 'WAR', desc: '"In war, whichever side may call itself the victor, there are no winners, but all are losers."\n— Neville Chamberlain', color: 'text-red-500', isWar: true };
+                    case 'taiwan_independence':
+                    case 'taiwan_independence_success':
+                        return { title: 'Taiwan Independence', desc: 'Against all odds, Taiwan has achieved formal independence. China chose restraint over catastrophe. A new nation is born.', color: 'text-green-500' };
+                    case 'peaceful_unification':
+                        return { title: 'Unification', desc: 'Taiwan accepts reunification with China. The civil war ends at last.', color: 'text-yellow-500' };
+                    default:
+                        return { title: 'Stalemate', desc: 'The status quo persists.', color: 'text-gray-400' };
+                }
+            };
+
+            // SETUP SCREEN
+            if (screen === 'setup') {
+                return (
+                    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-slate-900 to-gray-900 text-white p-8">
+                        <div className="max-w-4xl mx-auto">
+                            <div className="text-center mb-12">
+                                <h1 className="text-5xl font-bold mb-4">Cross-Strait Crisis</h1>
+                                <p className="text-xl text-gray-400">A Strategic Simulation</p>
+                                <p className="text-sm text-gray-500 mt-2">Under what circumstances does invasion become rational?</p>
+                            </div>
+
+                            <div className="bg-gray-800/50 rounded-xl p-8 mb-8">
+                                <h2 className="text-2xl font-bold mb-6 text-center">Choose Your Government</h2>
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                    <button onClick={() => startGame('China')} className="p-6 rounded-xl bg-gradient-to-br from-red-900 to-red-800 hover:from-red-800 hover:to-red-700 border-2 border-red-600 transition-all transform hover:scale-105">
+                                        <div className="text-5xl mb-4">🇨🇳</div>
+                                        <h3 className="text-2xl font-bold mb-2">China</h3>
+                                        <p className="text-sm text-gray-300">Maximize prestige and achieve reunification.</p>
+                                    </button>
+                                    <button onClick={() => startGame('Taiwan')} className="p-6 rounded-xl bg-gradient-to-br from-green-900 to-green-800 hover:from-green-800 hover:to-green-700 border-2 border-green-600 transition-all transform hover:scale-105">
+                                        <div className="text-5xl mb-4">🇹🇼</div>
+                                        <h3 className="text-2xl font-bold mb-2">Taiwan</h3>
+                                        <p className="text-sm text-gray-300">Maximize autonomy while avoiding catastrophe.</p>
+                                    </button>
+                                    <button onClick={() => startGame('US')} className="p-6 rounded-xl bg-gradient-to-br from-blue-900 to-blue-800 hover:from-blue-800 hover:to-blue-700 border-2 border-blue-600 transition-all transform hover:scale-105">
+                                        <div className="text-5xl mb-4">🇺🇸</div>
+                                        <h3 className="text-2xl font-bold mb-2">United States</h3>
+                                        <p className="text-sm text-gray-300">Balance credibility and avoiding war.</p>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            // GAME SCREEN
+            if (screen === 'playing' && gameState) {
+                const escalation = calculateEscalation(gameState);
+                const actions = getAvailableActions();
+
+                return (
+                    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-slate-900 to-gray-900 text-white">
+                        {showWriteIn && <WriteInModal onSubmit={handleWriteInSubmit} onCancel={() => setShowWriteIn(false)} government={gameState.playerGovernment} />}
+
+                        <div className="bg-gray-800/80 border-b border-gray-700 p-4">
+                            <div className="max-w-7xl mx-auto flex justify-between items-center">
+                                <div>
+                                    <h1 className="text-2xl font-bold">Playing as: {gameState.playerGovernment === 'China' ? '🇨🇳' : gameState.playerGovernment === 'Taiwan' ? '🇹🇼' : '🇺🇸'} {gameState.playerGovernment}</h1>
+                                    <p className="text-gray-400">Turn {gameState.turn} | Year {gameState.year} | Q{(gameState.turn % 4) + 1}</p>
+                                </div>
+                                <div className="text-right">
+                                    <div className="text-sm text-gray-400">Crisis Level</div>
+                                    <div className={`text-3xl font-bold ${escalation > 70 ? 'text-red-500' : escalation > 40 ? 'text-yellow-500' : 'text-green-500'}`}>{escalation}%</div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-3 gap-6">
+                            <div className="space-y-4">
+                                <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700">
+                                    <h3 className="text-lg font-bold mb-2">Connection Network</h3>
+                                    <p className="text-xs text-gray-400 mb-2">Hover for values</p>
+                                    <NetworkGraph connections={gameState.connections} />
+                                </div>
+                                <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700">
+                                    <h3 className="text-lg font-bold mb-3">🇨🇳 China</h3>
+                                    <StatBar label="Prestige" value={gameState.china.prestige} max={200} color="red" />
+                                    <StatBar label="Military Readiness" value={gameState.china.militaryReadiness * 100} color="red" />
+                                </div>
+                                <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700">
+                                    <h3 className="text-lg font-bold mb-3">🇹🇼 Taiwan</h3>
+                                    <StatBar label="Autonomy" value={gameState.taiwan.autonomy} color="green" />
+                                    <StatBar label="Defense" value={gameState.taiwan.militaryReadiness * 100} color="green" />
+                                    <div className="text-sm text-gray-400 mt-2">Allies: {gameState.taiwan.diplomaticAllies}</div>
+                                </div>
+                                <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700">
+                                    <h3 className="text-lg font-bold mb-3">🇺🇸 United States</h3>
+                                    <StatBar label="Credibility" value={gameState.us.credibility * 100} color="blue" />
+                                    <StatBar label="Commitment" value={gameState.us.signaledCommitment * 100} color="blue" />
+                                    <StatBar label="Attention" value={gameState.us.attention * 100} color="yellow" />
+                                    {gameState.us.attention < 0.7 && <div className="text-xs text-yellow-400 mt-1">⚠️ Distracted ({gameState.us.attentionEventTurns} turns)</div>}
+                                </div>
+                            </div>
+
+                            <div className="lg:col-span-2 space-y-4">
+                                <TurnNarrative events={gameState.currentTurnEvents} />
+
+                                {gameState.environment.independenceDeclared && !gameState.gameOver && (
+                                    <div className="bg-red-900/50 border-2 border-red-500 rounded-lg p-4 event-flash">
+                                        <h3 className="text-xl font-bold text-red-400">INDEPENDENCE DECLARED</h3>
+                                        <p className="text-gray-300">Taiwan has declared independence. Crisis level maximum.</p>
+                                    </div>
+                                )}
+
+                                <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700">
+                                    <h3 className="text-xl font-bold mb-4">
+                                        {isProcessing ? <span className="typing-indicator">{processingMessage || 'Processing'}</span> : 'Choose Your Action'}
+                                    </h3>
+                                    <p className="text-sm text-gray-400 mb-4">Hover for descriptions</p>
+                                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                                        {actions.map(action => (
+                                            <ActionCard key={action.id} action={action} onClick={executePlayerAction} disabled={isProcessing} />
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            // END SCREEN
+            if (screen === 'ended' && gameState) {
+                const outcome = getOutcomeText();
+
+                return (
+                    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-slate-900 to-gray-900 text-white p-8">
+                        <div className="max-w-4xl mx-auto">
+                            <div className="text-center mb-12">
+                                <h1 className={`text-6xl font-bold mb-4 ${outcome.color}`}>{outcome.title}</h1>
+                                <p className="text-xl text-gray-300 whitespace-pre-line">{outcome.desc}</p>
+                                <p className="text-gray-500 mt-4">Year {gameState.year} | Turn {gameState.turn} | Playing as {gameState.playerGovernment}</p>
+                            </div>
+
+                            {gameState.independenceAnalysis && (
+                                <div className="bg-gray-800/50 rounded-xl p-6 mb-8">
+                                    <h2 className="text-2xl font-bold mb-4">Strategic Analysis</h2>
+                                    <p className="text-gray-300 whitespace-pre-wrap text-sm leading-relaxed">{gameState.independenceAnalysis.analysis}</p>
+                                </div>
+                            )}
+
+                            <div className="bg-gray-800/50 rounded-xl p-6 mb-8">
+                                <h2 className="text-2xl font-bold mb-4">Final State</h2>
+                                <div className="grid grid-cols-3 gap-6">
+                                    <div>
+                                        <h3 className="font-bold text-red-400 mb-2">🇨🇳 China</h3>
+                                        <p>Prestige: {gameState.china.prestige.toFixed(0)}</p>
+                                    </div>
+                                    <div>
+                                        <h3 className="font-bold text-green-400 mb-2">🇹🇼 Taiwan</h3>
+                                        <p>Autonomy: {gameState.taiwan.autonomy.toFixed(1)}</p>
+                                        <p>Allies: {gameState.taiwan.diplomaticAllies}</p>
+                                    </div>
+                                    <div>
+                                        <h3 className="font-bold text-blue-400 mb-2">🇺🇸 USA</h3>
+                                        <p>Credibility: {(gameState.us.credibility * 100).toFixed(0)}%</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="text-center">
+                                <button onClick={() => { setScreen('setup'); setGameState(null); }} className="px-8 py-4 bg-blue-600 hover:bg-blue-700 rounded-lg text-xl font-bold">Play Again</button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            return null;
+        };
+
+        ReactDOM.render(<CrossStraitGame />, document.getElementById('root'));
+    </script>
+</body>
+</html>

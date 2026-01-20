@@ -1,0 +1,8 @@
+{
+  "name": "cross-strait-game",
+  "version": "1.0.0",
+  "description": "Cross-Strait Geopolitical Simulation Game",
+  "scripts": {
+    "dev": "vercel dev"
+  }
+}
